@@ -46,10 +46,12 @@
     },
     "keys-symmetry::kid in did.json without a JWK: did:web:api.moltrust.ch#key-ed25519": {
       "check": "keys-symmetry",
+      "closed_at": "2026-12-23T17:00:00+00:00",
+      "closed_because": "The entry was wrong about its consequence. did.json carries the key itself, as publicKeyMultibase, so a verifier that follows the DID document has it without jwks.json. keys-symmetry now asks for a jwks.json entry only when the verification method carries no readable key, and compares the two keys when a kid is in both documents (tests/test_keys_symmetry.py).",
       "first_seen": "2026-10-06T18:00:29+00:00",
       "observable": true,
       "source": "artefact-check",
-      "status": "open",
+      "status": "closed",
       "what": "kid in did.json without a JWK: did:web:api.moltrust.ch#key-ed25519",
       "where": "https://api.moltrust.ch/.well-known/did.json",
       "why": "did.json names this verification method for assertionMethod and authentication, and jwks.json publishes no key under that kid, so a verifier that follows the DID document cannot obtain the key it is told to use."
