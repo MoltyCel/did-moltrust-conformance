@@ -32,6 +32,10 @@ jobs:
       - name: every vector satisfies the schema
         run: python3 tools/validate_schema.py
 
+      # What the key check reports and what it leaves alone, without a service.
+      - name: checker tests
+        run: python3 -m unittest discover -s tests -v
+
       # Syntax and derivation arithmetic need no service, so they run even when
       # the API is unreachable and say so separately.
       - name: offline checks
