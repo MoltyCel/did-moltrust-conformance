@@ -3,7 +3,9 @@
 
 Three checks, all read-only:
 
-  keys-symmetry   every kid in did.json appears in jwks.json and the reverse
+  keys-symmetry   every verification method in did.json publishes a readable key,
+                  inline or in jwks.json under its kid; a kid in both documents
+                  names one key; every kid in jwks.json is in did.json
   keys-have-code  every kid in jwks.json has a code path that signs with it
   urls-resolve    every URL named in a published artefact answers, and a 404 on
                   a publicly named URL is a deviation
@@ -23,6 +25,8 @@ A run compares only the checks it performed. Asking whether an entry has vanishe
 is only meaningful for a check that ran, so --only keys leaves every urls-resolve
 entry alone rather than reading its absence as a fix.
 """
+import base64
+import binascii
 import datetime
 import html
 import json
@@ -109,6 +113,53 @@ def head_status(url, timeout=20):
 
 # --------------------------------------------------------------- the checks
 
+# Raw public key length by JWK crv or alg. A key of another length was cut or
+# rewritten on the way out; on 2026-12-09 a response filter did that to #principal.
+KEY_BYTES = {"Ed25519": 32, "ML-DSA-44": 1312, "ML-DSA-65": 1952, "ML-DSA-87": 2592}
+B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def jwk_key(jwk):
+    """Raw public key of an OKP or AKP JWK, None when it carries no readable one."""
+    kty = jwk.get("kty")
+    if kty == "OKP":
+        text, size = jwk.get("x"), KEY_BYTES.get(jwk.get("crv"))
+    elif kty == "AKP":
+        text, size = jwk.get("pub"), KEY_BYTES.get(jwk.get("alg"))
+    else:
+        return None
+    # b64decode drops characters outside its alphabet, so they are refused first.
+    if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", text):
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    except (binascii.Error, ValueError):
+        return None
+    return raw if len(raw) == size else None
+
+
+def method_key(vm):
+    """Raw public key a verification method carries itself, None when it has none."""
+    if isinstance(vm.get("publicKeyJwk"), dict):
+        return jwk_key(vm["publicKeyJwk"])
+    text = vm.get("publicKeyMultibase")
+    if isinstance(text, str):
+        if not re.fullmatch(f"z[{B58}]+", text):
+            return None
+        n = 0
+        for c in text[1:]:
+            n = n * 58 + B58.index(c)
+        raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
+        # Multicodec ed25519-pub, the one key type did.json publishes this way.
+        if raw[:2] != b"\xed\x01" or len(raw) != 2 + KEY_BYTES["Ed25519"]:
+            return None
+        return raw[2:]
+    text = vm.get("publicKeyHex")
+    if isinstance(text, str) and re.fullmatch(r"(?:[0-9a-fA-F]{2})+", text):
+        return bytes.fromhex(text)
+    return None
+
+
 def check_keys_symmetry(deviations):
     status, body = fetch(DID_JSON)
     if status != 200:
@@ -121,17 +172,33 @@ def check_keys_symmetry(deviations):
                          "be carried out, so nothing is reported about them")
     jwks = json.loads(body)
 
-    did_kids = {v.get("id") for v in did.get("verificationMethod", []) if v.get("id")}
-    jwks_kids = {k.get("kid") for k in jwks.get("keys", []) if k.get("kid")}
+    methods = {v["id"]: v for v in did.get("verificationMethod", []) if v.get("id")}
+    jwk_by_kid = {k["kid"]: k for k in jwks.get("keys", []) if k.get("kid")}
+    did_kids, jwks_kids = set(methods), set(jwk_by_kid)
 
+    # did.json and jwks.json serve two kinds of verifier. A credential proof names
+    # a verification method and is checked with the key in the DID document; a JWS
+    # names a kid and is checked with jwks.json. A method that carries its key
+    # inline is therefore complete without a jwks.json entry.
     for kid in sorted(did_kids - jwks_kids):
+        if method_key(methods[kid]) is not None:
+            continue
         roles = [r for r in ("assertionMethod", "authentication", "keyAgreement")
                  if kid in (did.get(r) or [])]
         deviations.append(dev(
             "keys-symmetry", f"kid in did.json without a JWK: {kid}",
             "A verifier is pointed at this verification method"
             + (f" for {', '.join(roles)}" if roles else "")
-            + ", and jwks.json publishes no key under that kid."))
+            + ", the method carries no readable key itself, and jwks.json "
+            "publishes no key under that kid."))
+    for kid in sorted(did_kids & jwks_kids):
+        inline = method_key(methods[kid])
+        if inline is not None and inline != jwk_key(jwk_by_kid[kid]):
+            deviations.append(dev(
+                "keys-symmetry",
+                f"did.json and jwks.json name different keys for kid: {kid}",
+                "A signature made with one of the two keys fails for every "
+                "verifier that reads the other document."))
     for kid in sorted(jwks_kids - did_kids):
         deviations.append(dev(
             "keys-symmetry", f"kid in jwks.json without a verification method: {kid}",
